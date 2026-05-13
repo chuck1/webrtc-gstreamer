@@ -6,8 +6,9 @@
 <body>
   <video id="video" autoplay playsinline muted></video>
   <script>
+    const addr = "{{ public_ip }}";
     const video = document.getElementById('video');
-    const signaling = new WebSocket('ws://localhost:8000/ws');
+    const signaling = new WebSocket(`ws://${addr}:8000/ws`);
     let pc = new RTCPeerConnection({
       iceServers: [{urls: 'stun:stun.l.google.com:19302'}]
     });
