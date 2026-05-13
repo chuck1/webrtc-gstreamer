@@ -9,7 +9,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED True)
 
 # Find required packages
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(GST REQUIRED gstreamer-1.0 gstreamer-webrtc-1.0 gstreamer-sdp-1.0)
+pkg_check_modules(
+	GST 
+	REQUIRED 
+	gstreamer-1.0 
+	gstreamer-webrtc-1.0 
+	gstreamer-sdp-1.0
+	gstreamer-app-1.0
+	)
 
 find_package(Boost 1.65 REQUIRED COMPONENTS system filesystem json)
 

@@ -1,6 +1,7 @@
 #define GST_USE_UNSTABLE_API
 #include <gst/gst.h>
 #include <gst/webrtc/webrtc.h>
+#include <gst/app/gstappsrc.h>
 #include <boost/beast.hpp>
 #include <boost/asio.hpp>
 #include <boost/json.hpp>
@@ -16,6 +17,9 @@ using namespace boost::json;
 
 #define STUN_SERVER "stun://stun.l.google.com:19302"
 #define SERVER_PORT 8000
+
+constexpr uint32_t WIDTH = 640;
+constexpr uint32_t HEIGHT = 480;
 
 GMainLoop *loop;
 GstElement *pipeline, *webrtcbin;
@@ -83,6 +87,57 @@ void on_ice_candidate(GstElement *webrtc, guint mlineindex, gchar *candidate, gp
 	send_ice_candidate_message(*ws, mlineindex, candidate);
 }
 
+GstElement * appsrc;
+
+int frame_num = 1;
+
+void push_frame(uint8_t* data, size_t size)
+{
+	GstBuffer* buffer = gst_buffer_new_allocate(nullptr, size, nullptr);
+
+	GstMapInfo map;
+	gst_buffer_map(buffer, &map, GST_MAP_WRITE);
+
+	memcpy(map.data, data, size);
+
+	gst_buffer_unmap(buffer, &map);
+
+	GST_BUFFER_PTS(buffer) = gst_util_uint64_scale(frame_num, GST_SECOND, 30);
+	GST_BUFFER_DURATION(buffer) = gst_util_uint64_scale(1, GST_SECOND, 30);
+
+	gst_app_src_push_buffer(GST_APP_SRC(appsrc), buffer);
+
+	frame_num++;
+}
+
+void generator_thread()
+{
+
+	std::vector<uint8_t> framebuffer(WIDTH * HEIGHT * 4);
+
+	for (uint32_t frame = 0; ; ++frame)
+	{
+		std::cout << "frame " << frame << "\n";
+
+		for (uint32_t y = 0; y < HEIGHT; ++y)
+		{
+			for (uint32_t x = 0; x < WIDTH; ++x)
+			{
+				size_t idx = (y * WIDTH + x) * 4;
+
+				framebuffer[idx + 0] = (x + frame) % 255;
+				framebuffer[idx + 1] = (y + frame) % 255;
+				framebuffer[idx + 2] = frame % 255;
+				framebuffer[idx + 3] = 255;
+			}
+		}
+
+		push_frame(framebuffer.data(), framebuffer.size());
+
+		usleep(33000);
+	}
+
+}
 void handle_websocket_session(tcp::socket socket)
 {
 	try
@@ -96,25 +151,30 @@ void handle_websocket_session(tcp::socket socket)
 		GError *error = NULL;
 
 		pipeline = gst_pipeline_new("pipeline");
-		GstElement *v4l2src = gst_element_factory_make("v4l2src", "source");
+		appsrc = gst_element_factory_make("appsrc", "source");
 		GstElement *videoconvert = gst_element_factory_make("videoconvert", "convert");
 		GstElement *queue = gst_element_factory_make("queue", "queue");
 		GstElement *vp8enc = gst_element_factory_make("vp8enc", "encoder");
 		GstElement *rtpvp8pay = gst_element_factory_make("rtpvp8pay", "pay");
 		webrtcbin = gst_element_factory_make("webrtcbin", "sendrecv");
 
-		if (!pipeline || !v4l2src || !videoconvert || !queue || !vp8enc || !rtpvp8pay || !webrtcbin)
+		if (!pipeline)  { g_printerr("pipeline could not be created.\n"); return; }
+		if (!appsrc)    { g_printerr("appsrc could not be created.\n"); return; }
+		if (!webrtcbin) { g_printerr("webrtcbin could not be created.\n"); return; }
+
+		if (!pipeline || !appsrc || !videoconvert || !queue || !vp8enc || !rtpvp8pay || !webrtcbin)
 		{
 			g_printerr("Not all elements could be created.\n");
 			return;
 		}
 
-		g_object_set(v4l2src, "device", "/dev/video0", NULL);
+
+		//g_object_set(v4l2src, "device", "/dev/video0", NULL);
 		g_object_set(vp8enc, "deadline", 1, NULL);
 
-		gst_bin_add_many(GST_BIN(pipeline), v4l2src, videoconvert, queue, vp8enc, rtpvp8pay, webrtcbin, NULL);
+		gst_bin_add_many(GST_BIN(pipeline), appsrc, videoconvert, queue, vp8enc, rtpvp8pay, webrtcbin, NULL);
 
-		if (!gst_element_link_many(v4l2src, videoconvert, queue, vp8enc, rtpvp8pay, NULL))
+		if (!gst_element_link_many(appsrc, videoconvert, queue, vp8enc, rtpvp8pay, NULL))
 		{
 			g_printerr("Elements could not be linked.\n");
 			gst_object_unref(pipeline);
@@ -122,7 +182,10 @@ void handle_websocket_session(tcp::socket socket)
 		}
 
 		GstPad *rtp_src_pad = gst_element_get_static_pad(rtpvp8pay, "src");
-		GstPad *webrtc_sink_pad = gst_element_get_request_pad(webrtcbin, "sink_%u");
+
+		//GstPad *webrtc_sink_pad = gst_element_get_request_pad(webrtcbin, "sink_%u");
+		GstPad *webrtc_sink_pad = gst_element_request_pad_simple(webrtcbin, "sink_%u");
+
 		gst_pad_link(rtp_src_pad, webrtc_sink_pad);
 		gst_object_unref(rtp_src_pad);
 		gst_object_unref(webrtc_sink_pad);
@@ -140,6 +203,8 @@ void handle_websocket_session(tcp::socket socket)
 		}
 
 		std::cout << "GStreamer pipeline set to playing" << std::endl;
+
+		std::thread server_thread(generator_thread);
 
 		for (;;)
 		{
@@ -192,6 +257,7 @@ void handle_websocket_session(tcp::socket socket)
 	}
 }
 
+
 void start_server()
 {
 	try
@@ -221,7 +287,20 @@ int main(int argc, char *argv[])
 	std::cout << "Starting WebRTC server" << std::endl;
 
 	std::thread server_thread(start_server);
+
+
+	std::cout << "g_main_loop_run\n";
 	g_main_loop_run(loop);
+
+
+
+
+
+
+
+
+	std::cout << "join\n";
+
 
 	server_thread.join();
 
@@ -233,3 +312,5 @@ int main(int argc, char *argv[])
 
 	return 0;
 }
+
+
