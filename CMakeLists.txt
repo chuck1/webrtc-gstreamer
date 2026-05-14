@@ -7,6 +7,8 @@ project(webrtc_server VERSION 1.0)
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 
+add_definitions(-DBOOST_ASIO_ENABLE_HANDLER_TRACKING)
+
 # Find required packages
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(
@@ -21,13 +23,21 @@ pkg_check_modules(
 find_package(Boost 1.65 REQUIRED COMPONENTS system filesystem json)
 
 # Include directories
-include_directories(${GST_INCLUDE_DIRS} ${Boost_INCLUDE_DIRS})
+include_directories(include ${GST_INCLUDE_DIRS} ${Boost_INCLUDE_DIRS})
 
 # Add the executable
-add_executable(webrtc_server main.cpp)
+add_executable(
+	webrtc_server 
+	source/main.cpp 
+	#source/net.cpp
+	)
 
 # Link libraries
-target_link_libraries(webrtc_server ${GST_LIBRARIES} Boost::system Boost::filesystem Boost::json)
+target_link_libraries(
+	webrtc_server ${GST_LIBRARIES} Boost::system Boost::filesystem Boost::json
+	ssl
+	crypto
+	)
 
 # Set properties
 set_target_properties(webrtc_server PROPERTIES

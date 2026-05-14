@@ -5,10 +5,10 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from jinja2 import Environment, FileSystemLoader
 
 class TemplateHandler(BaseHTTPRequestHandler):
-    def __init__(self, *args):
-        args = list(args)
-        self.public_ip = args.pop(0)
-        super().__init__(*args)
+    #def __init__(self, *args):
+    #    args = list(args)
+    #    self.public_ip = args.pop(0)
+    #    super().__init__(*args)
 
     def do_GET(self):
         print("GET")
@@ -17,7 +17,7 @@ class TemplateHandler(BaseHTTPRequestHandler):
         template = env.get_template('index.html')
        
         # Render and send response
-        output = template.render(public_ip=self.public_ip)
+        output = template.render()#public_ip=self.public_ip)
         self.send_response(200)
         self.send_header("Content-type", "text/html")
         self.end_headers()
@@ -25,10 +25,10 @@ class TemplateHandler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("public_ip")
+    #parser.add_argument("public_ip")
     args = parser.parse_args()
 
-    server = HTTPServer(('0.0.0.0', 8001), functools.partial(TemplateHandler, args.public_ip))
+    server = HTTPServer(('0.0.0.0', 8000), functools.partial(TemplateHandler))
     print("Server started")
     server.serve_forever()
 

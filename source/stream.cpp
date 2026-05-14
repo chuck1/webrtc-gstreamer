@@ -3,7 +3,9 @@
 #include <gst/webrtc/webrtc.h>
 #include <gst/app/gstappsrc.h>
 #include <boost/beast.hpp>
+#include <boost/beast/ssl.hpp>
 #include <boost/asio.hpp>
+#include <boost/asio/ssl.hpp>
 #include <boost/json.hpp>
 #include <iostream>
 #include <thread>
@@ -12,6 +14,7 @@ namespace beast = boost::beast;
 namespace http = beast::http;
 namespace websocket = beast::websocket;
 namespace net = boost::asio;
+namespace ssl = boost::asio::ssl;
 using tcp = net::ip::tcp;
 using namespace boost::json;
 
@@ -23,69 +26,6 @@ constexpr uint32_t HEIGHT = 480;
 
 GMainLoop *loop;
 GstElement *pipeline, *webrtcbin;
-
-void send_ice_candidate_message(websocket::stream<tcp::socket>& ws, guint mlineindex, gchar *candidate)
-{
-	std::cout << "Sending ICE candidate: mlineindex=" << mlineindex << ", candidate=" << candidate << std::endl;
-
-	object ice_json;
-	ice_json["candidate"] = candidate;
-	ice_json["sdpMLineIndex"] = mlineindex;
-
-	object msg_json;
-	msg_json["type"] = "candidate";
-	msg_json["ice"] = ice_json;
-
-	std::string text = serialize(msg_json);
-	ws.write(net::buffer(text));
-
-	std::cout << "ICE candidate sent" << std::endl;
-}
-
-void on_answer_created(GstPromise *promise, gpointer user_data)
-{
-	std::cout << "Answer created" << std::endl;
-
-	websocket::stream<tcp::socket>* ws = static_cast<websocket::stream<tcp::socket>*>(user_data);
-	GstWebRTCSessionDescription *answer = NULL;
-	const GstStructure *reply = gst_promise_get_reply(promise);
-	gst_structure_get(reply, "answer", GST_TYPE_WEBRTC_SESSION_DESCRIPTION, &answer, NULL);
-	GstPromise *local_promise = gst_promise_new();
-	g_signal_emit_by_name(webrtcbin, "set-local-description", answer, local_promise);
-
-	object sdp_json;
-	sdp_json["type"] = "answer";
-	sdp_json["sdp"] = gst_sdp_message_as_text(answer->sdp);
-	std::string text = serialize(sdp_json);
-	ws->write(net::buffer(text));
-
-	std::cout << "Local description set and answer sent: " << text << std::endl;
-
-	gst_webrtc_session_description_free(answer);
-}
-
-void on_negotiation_needed(GstElement *webrtc, gpointer user_data)
-{
-	std::cout << "Negotiation needed" << std::endl;
-}
-
-void on_set_remote_description(GstPromise *promise, gpointer user_data)
-{
-	std::cout << "Remote description set, creating answer" << std::endl;
-
-	websocket::stream<tcp::socket>* ws = static_cast<websocket::stream<tcp::socket>*>(user_data);
-	GstPromise *answer_promise = gst_promise_new_with_change_func(on_answer_created, ws, NULL);
-
-	g_signal_emit_by_name(webrtcbin, "create-answer", NULL, answer_promise);
-}
-
-void on_ice_candidate(GstElement *webrtc, guint mlineindex, gchar *candidate, gpointer user_data)
-{
-	std::cout << "ICE candidate generated: mlineindex=" << mlineindex << ", candidate=" << candidate << std::endl;
-
-	websocket::stream<tcp::socket>* ws = static_cast<websocket::stream<tcp::socket>*>(user_data);
-	send_ice_candidate_message(*ws, mlineindex, candidate);
-}
 
 GstElement * appsrc;
 
@@ -138,11 +78,64 @@ void generator_thread()
 	}
 
 }
+void streamer_init()
+{
+	pipeline = gst_pipeline_new("pipeline");
+	appsrc = gst_element_factory_make("appsrc", "source");
+	GstElement *videoconvert = gst_element_factory_make("videoconvert", "convert");
+	GstElement *queue = gst_element_factory_make("queue", "queue");
+	GstElement *vp8enc = gst_element_factory_make("vp8enc", "encoder");
+	GstElement *rtpvp8pay = gst_element_factory_make("rtpvp8pay", "pay");
+	webrtcbin = gst_element_factory_make("webrtcbin", "sendrecv");
+
+	if (!pipeline)  { g_printerr("pipeline could not be created.\n"); return; }
+	if (!appsrc)    { g_printerr("appsrc could not be created.\n"); return; }
+	if (!webrtcbin) { g_printerr("webrtcbin could not be created.\n"); return; }
+
+	if (!pipeline || !appsrc || !videoconvert || !queue || !vp8enc || !rtpvp8pay || !webrtcbin)
+	{
+		g_printerr("Not all elements could be created.\n");
+		return;
+	}
+
+
+	//g_object_set(v4l2src, "device", "/dev/video0", NULL);
+	g_object_set(vp8enc, "deadline", 1, NULL);
+
+	gst_bin_add_many(GST_BIN(pipeline), appsrc, videoconvert, queue, vp8enc, rtpvp8pay, webrtcbin, NULL);
+
+	if (!gst_element_link_many(appsrc, videoconvert, queue, vp8enc, rtpvp8pay, NULL))
+	{
+		g_printerr("Elements could not be linked.\n");
+		gst_object_unref(pipeline);
+		return;
+	}
+
+	GstPad *rtp_src_pad = gst_element_get_static_pad(rtpvp8pay, "src");
+
+	//GstPad *webrtc_sink_pad = gst_element_get_request_pad(webrtcbin, "sink_%u");
+	GstPad *webrtc_sink_pad = gst_element_request_pad_simple(webrtcbin, "sink_%u");
+
+	gst_pad_link(rtp_src_pad, webrtc_sink_pad);
+	gst_object_unref(rtp_src_pad);
+	gst_object_unref(webrtc_sink_pad);
+
+}
 void handle_websocket_session(tcp::socket socket)
 {
+	std::cout << "websocket handler\n";
 	try
 	{
-		websocket::stream<tcp::socket> ws{std::move(socket)};
+		//websocket::stream<tcp::socket> ws{std::move(socket)};
+		//websocket::stream<tcp::socket> ws(std::move(socket));
+		
+
+		std::cout << "construct websocket stream\n";
+
+		WEBSOCKET_STREAM ws(std::move(socket), ctx);
+
+		std::cout << "ws.acceot\n";
+
 		ws.accept();
 
 		std::cout << "WebSocket connection accepted" << std::endl;
@@ -150,45 +143,9 @@ void handle_websocket_session(tcp::socket socket)
 		GstStateChangeReturn ret;
 		GError *error = NULL;
 
-		pipeline = gst_pipeline_new("pipeline");
-		appsrc = gst_element_factory_make("appsrc", "source");
-		GstElement *videoconvert = gst_element_factory_make("videoconvert", "convert");
-		GstElement *queue = gst_element_factory_make("queue", "queue");
-		GstElement *vp8enc = gst_element_factory_make("vp8enc", "encoder");
-		GstElement *rtpvp8pay = gst_element_factory_make("rtpvp8pay", "pay");
-		webrtcbin = gst_element_factory_make("webrtcbin", "sendrecv");
+		streamer_init();
 
-		if (!pipeline)  { g_printerr("pipeline could not be created.\n"); return; }
-		if (!appsrc)    { g_printerr("appsrc could not be created.\n"); return; }
-		if (!webrtcbin) { g_printerr("webrtcbin could not be created.\n"); return; }
-
-		if (!pipeline || !appsrc || !videoconvert || !queue || !vp8enc || !rtpvp8pay || !webrtcbin)
-		{
-			g_printerr("Not all elements could be created.\n");
-			return;
-		}
-
-
-		//g_object_set(v4l2src, "device", "/dev/video0", NULL);
-		g_object_set(vp8enc, "deadline", 1, NULL);
-
-		gst_bin_add_many(GST_BIN(pipeline), appsrc, videoconvert, queue, vp8enc, rtpvp8pay, webrtcbin, NULL);
-
-		if (!gst_element_link_many(appsrc, videoconvert, queue, vp8enc, rtpvp8pay, NULL))
-		{
-			g_printerr("Elements could not be linked.\n");
-			gst_object_unref(pipeline);
-			return;
-		}
-
-		GstPad *rtp_src_pad = gst_element_get_static_pad(rtpvp8pay, "src");
-
-		//GstPad *webrtc_sink_pad = gst_element_get_request_pad(webrtcbin, "sink_%u");
-		GstPad *webrtc_sink_pad = gst_element_request_pad_simple(webrtcbin, "sink_%u");
-
-		gst_pad_link(rtp_src_pad, webrtc_sink_pad);
-		gst_object_unref(rtp_src_pad);
-		gst_object_unref(webrtc_sink_pad);
+		// connect webrtc to websocket
 
 		g_signal_connect(webrtcbin, "on-negotiation-needed", G_CALLBACK(on_negotiation_needed), &ws);
 		g_signal_connect(webrtcbin, "on-ice-candidate", G_CALLBACK(on_ice_candidate), &ws);
@@ -205,6 +162,8 @@ void handle_websocket_session(tcp::socket socket)
 		std::cout << "GStreamer pipeline set to playing" << std::endl;
 
 		std::thread server_thread(generator_thread);
+
+		// wait for mnessages
 
 		for (;;)
 		{
@@ -262,6 +221,23 @@ void start_server()
 {
 	try
 	{
+		//std::string file_cert_chain = "/etc/pki/nginx/server.crt";
+		//std::string file_private_key = "/etc/pki/nginx/private/server.key";
+        	std::string file_cert_chain = "server.crt";
+		std::string file_private_key = "server.key";
+
+		//ssl::context ctx(ssl::context::sslv23);
+		ctx.set_options(
+				ssl::context::default_workarounds
+				| ssl::context::no_sslv2
+				| ssl::context::single_dh_use);
+
+		// Load certificate and key
+		ctx.use_certificate_chain_file(file_cert_chain); // Certificate chain
+		ctx.use_private_key_file(file_private_key, ssl::context::pem); // Private key
+
+
+
 		net::io_context ioc{1};
 		tcp::acceptor acceptor{ioc, tcp::endpoint{tcp::v4(), SERVER_PORT}};
 
@@ -284,6 +260,13 @@ int main(int argc, char *argv[])
 	gst_init(&argc, &argv);
 	loop = g_main_loop_new(NULL, FALSE);
 
+	if(false) 
+	{
+		std::cout << "test\n";
+		streamer_init();
+		return 0;
+	}
+
 	std::cout << "Starting WebRTC server" << std::endl;
 
 	std::thread server_thread(start_server);
@@ -291,9 +274,6 @@ int main(int argc, char *argv[])
 
 	std::cout << "g_main_loop_run\n";
 	g_main_loop_run(loop);
-
-
-
 
 
 
