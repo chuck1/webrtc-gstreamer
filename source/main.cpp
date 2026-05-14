@@ -55,7 +55,6 @@ void send_ice_candidate_message(websocket::stream<tcp::socket>& ws, guint mlinei
 
 	std::cout << "ICE candidate sent" << std::endl;
 }
-
 void on_answer_created(GstPromise *promise, gpointer user_data)
 {
 	std::cout << "Answer created" << std::endl;
@@ -82,7 +81,6 @@ void on_answer_created(GstPromise *promise, gpointer user_data)
 
 	gst_webrtc_session_description_free(answer);
 }
-
 void on_negotiation_needed(GstElement *webrtc, gpointer user_data)
 {
 	std::cout << "Negotiation needed" << std::endl;
@@ -93,6 +91,7 @@ void on_set_remote_description(GstPromise *promise, gpointer user_data)
 	std::cout << "Remote description set, creating answer" << std::endl;
 
 	websocket::stream<tcp::socket>* ws = static_cast<websocket::stream<tcp::socket>*>(user_data);
+
 	GstPromise *answer_promise = gst_promise_new_with_change_func(on_answer_created, ws, NULL);
 
 	g_signal_emit_by_name(webrtcbin, "create-answer", NULL, answer_promise);
@@ -447,11 +446,17 @@ class session : public std::enable_shared_from_this<session>
 						std::string sdp = obj["sdp"].as_string().c_str();
 
 						GstSDPMessage *sdp_message;
+
 						gst_sdp_message_new_from_text(sdp.c_str(), &sdp_message);
+
 						GstWebRTCSessionDescription *offer = gst_webrtc_session_description_new(
 								GST_WEBRTC_SDP_TYPE_OFFER, sdp_message);
-						GstPromise *promise = gst_promise_new_with_change_func(on_set_remote_description, &ws_, NULL);
+
+						GstPromise *promise = gst_promise_new_with_change_func(
+								on_set_remote_description, &ws_, NULL);
+
 						g_signal_emit_by_name(webrtcbin, "set-remote-description", offer, promise);
+
 						gst_webrtc_session_description_free(offer);
 
 						std::cout << "Setting remote description" << std::endl;
