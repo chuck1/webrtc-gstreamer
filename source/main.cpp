@@ -103,7 +103,11 @@ void on_ice_candidate(GstElement *webrtc, guint mlineindex, gchar *candidate, gp
 	std::cout << "ICE candidate generated: mlineindex=" << mlineindex << ", candidate=" << candidate << std::endl;
 
 	websocket::stream<tcp::socket>* ws = static_cast<websocket::stream<tcp::socket>*>(user_data);
+
 	send_ice_candidate_message(*ws, mlineindex, candidate);
+}
+void on_ice_candidate_error(GstElement *webrtc)
+{
 }
 
 GstElement * appsrc;
@@ -136,7 +140,7 @@ void generator_thread()
 
 	for (uint32_t frame = 0; ; ++frame)
 	{
-		std::cout << "frame " << frame << "\n";
+		//std::cout << "frame " << frame << "\n";
 
 		for (uint32_t y = 0; y < HEIGHT; ++y)
 		{
@@ -160,6 +164,7 @@ void generator_thread()
 void streamer_init()
 {
 	pipeline = gst_pipeline_new("pipeline");
+
 	appsrc = gst_element_factory_make("appsrc", "source");
 	GstElement *videoconvert = gst_element_factory_make("videoconvert", "convert");
 	GstElement *queue = gst_element_factory_make("queue", "queue");
@@ -226,6 +231,60 @@ void start_server()
 	{
 		std::cerr << "Exception: " << e.what() << std::endl;
 	}
+}
+
+void webrtc_init(GstElement *webrtcbin)
+{
+	std::cout << "webrtc init\n";
+	GObject *ice_agent = NULL;
+	gboolean ret = FALSE;
+
+	const gchar* ip_address = "35.84.185.164";
+
+
+	g_object_set(webrtcbin, "stun-server", "stun://stun.l.google.com:19302", NULL);
+
+	
+	// 1. Get the ICE agent from webrtcbin
+	g_object_get(webrtcbin, "ice-agent", &ice_agent, NULL);
+
+	if (ice_agent) {
+		// 2. Emit the 'add-local-ip-address' signal on the agent
+		// This adds the IP to the gathering list and stops auto-gathering.
+		g_signal_emit_by_name(ice_agent, "add-local-ip-address", ip_address, &ret);
+
+		if (ret) {
+			g_print("Successfully added local IP: %s\n", ip_address);
+		} else {
+			g_printerr("Failed to add local IP: %s\n", ip_address);
+		}
+
+
+
+
+		// Set your desired port range
+		g_object_set(ice_agent, "min-rtp-port", 10000, NULL);
+		g_object_set(ice_agent, "max-rtp-port", 10010, NULL);
+
+		// use UDP
+		g_object_set(ice_agent, "ice-udp", TRUE, NULL);
+		g_object_set(ice_agent, "ice-tcp", FALSE, NULL);
+
+		g_object_unref(ice_agent);
+	} else {
+		std::cout << "failed to get ice agent\n";
+	}
+
+
+	// set port range
+
+	/* got error that this property doesnt exist
+	   g_object_set(G_OBJECT(webrtcbin), 
+	   "min-rtp-port", 10000, 
+	   "max-rtp-port", 10010, 
+	   NULL);
+	   */
+
 }
 
 class session : public std::enable_shared_from_this<session>
@@ -348,10 +407,13 @@ class session : public std::enable_shared_from_this<session>
 
 				streamer_init();
 
+				webrtc_init(webrtcbin);
+
 				// connect webrtc to websocket
 
 				g_signal_connect(webrtcbin, "on-negotiation-needed", G_CALLBACK(on_negotiation_needed), &ws_);
 				g_signal_connect(webrtcbin, "on-ice-candidate", G_CALLBACK(on_ice_candidate), &ws_);
+				//g_signal_connect(webrtcbin, "on-ice-candidate-error", G_CALLBACK(on_ice_candidate_error), &ws_);
 
 				ret = gst_element_set_state(pipeline, GST_STATE_PLAYING);
 
@@ -386,7 +448,8 @@ class session : public std::enable_shared_from_this<session>
 
 						GstSDPMessage *sdp_message;
 						gst_sdp_message_new_from_text(sdp.c_str(), &sdp_message);
-						GstWebRTCSessionDescription *offer = gst_webrtc_session_description_new(GST_WEBRTC_SDP_TYPE_OFFER, sdp_message);
+						GstWebRTCSessionDescription *offer = gst_webrtc_session_description_new(
+								GST_WEBRTC_SDP_TYPE_OFFER, sdp_message);
 						GstPromise *promise = gst_promise_new_with_change_func(on_set_remote_description, &ws_, NULL);
 						g_signal_emit_by_name(webrtcbin, "set-remote-description", offer, promise);
 						gst_webrtc_session_description_free(offer);
@@ -403,6 +466,10 @@ class session : public std::enable_shared_from_this<session>
 						g_signal_emit_by_name(webrtcbin, "add-ice-candidate", sdpMLineIndex, candidate.c_str());
 
 						std::cout << "Added ICE candidate" << std::endl;
+					}
+					else
+					{
+						std::cout << "Received " << type << std::endl;
 					}
 				}
 			}

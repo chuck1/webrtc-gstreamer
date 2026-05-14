@@ -6,11 +6,9 @@ run server
 
     ./webrtc_server
 
-run web server
+navigate browser to my website stream.html
 
-    python3 server.py
-
-navigate browser to localhost:8000
+html files stored in /usr/share/nginx/...
 
 # Troubleshooting
 
