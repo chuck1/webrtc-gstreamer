@@ -29,7 +29,7 @@ include_directories(include ${GST_INCLUDE_DIRS} ${Boost_INCLUDE_DIRS})
 add_executable(
 	webrtc_server 
 	source/main.cpp 
-	#source/net.cpp
+	source/stream.cpp
 	)
 
 # Link libraries

@@ -10,6 +10,8 @@
 #include <iostream>
 #include <thread>
 
+#include <stream.hpp>
+
 namespace beast = boost::beast;
 namespace http = beast::http;
 namespace websocket = beast::websocket;
@@ -23,21 +25,12 @@ using namespace boost::json;
 //#define SERVER_PORT 8000
 #define SERVER_PORT 3000
 
-#define SOURCE_APP 1
-#define SOURCE_TEST 2
-
-//#define STATE_BEGIN 1
-//#define STATE_
-
-const int media_source = SOURCE_TEST;
 
 constexpr uint32_t WIDTH = 640;
 constexpr uint32_t HEIGHT = 480;
 
-GMainLoop *loop;
-GstElement *pipeline, *webrtcbin;
-GstElement * appsrc;
-GstElement * testsrc;
+Stream stream;
+
 
 std::string offer_text;
 std::string answer_text;
@@ -67,7 +60,7 @@ void check_signaling_state()
 
 	GstWebRTCSignalingState state;
 
-	g_object_get(G_OBJECT(webrtcbin), "signaling-state", &state, NULL);
+	g_object_get(G_OBJECT(stream.webrtcbin), "signaling-state", &state, NULL);
 
 	std::string s;
 
@@ -117,7 +110,7 @@ void on_answer_created(GstPromise *promise, gpointer user_data)
 	
 	std::cout << pre << "emit set local desc" << std::endl;
 
-	g_signal_emit_by_name(webrtcbin, "set-local-description", answer, local_promise);
+	g_signal_emit_by_name(stream.webrtcbin, "set-local-description", answer, local_promise);
 	answer_text = gst_sdp_message_as_text(answer->sdp);
 
 	object sdp_json;
@@ -160,7 +153,7 @@ void on_offer_created(GstPromise *promise, gpointer user_data)
 	// 2. Set local description
 	GstPromise *next_promise = gst_promise_new_with_change_func(on_local_desc_set, ws, NULL);
 
-	g_signal_emit_by_name(webrtcbin, "set-local-description", offer, next_promise);
+	g_signal_emit_by_name(stream.webrtcbin, "set-local-description", offer, next_promise);
 
 	// 3. Send the offer to the peer via websocket
 	object sdp_json;
@@ -199,7 +192,7 @@ void on_set_remote_description(GstPromise *promise, gpointer user_data)
 
 	GstPromise *answer_promise = gst_promise_new_with_change_func(on_answer_created, ws, NULL);
 
-	g_signal_emit_by_name(webrtcbin, "create-answer", NULL, answer_promise);
+	g_signal_emit_by_name(stream.webrtcbin, "create-answer", NULL, answer_promise);
 }
 void on_set_remote_description_to_answer(GstPromise *promise, gpointer user_data)
 {
@@ -217,114 +210,7 @@ void on_ice_candidate(GstElement *webrtc, guint mlineindex, gchar *candidate, gp
 }
 
 
-int frame_num = 1;
 
-void push_frame(uint8_t* data, size_t size)
-{
-	GstBuffer* buffer = gst_buffer_new_allocate(nullptr, size, nullptr);
-
-	GstMapInfo map;
-	gst_buffer_map(buffer, &map, GST_MAP_WRITE);
-
-	memcpy(map.data, data, size);
-
-	gst_buffer_unmap(buffer, &map);
-
-	GST_BUFFER_PTS(buffer) = gst_util_uint64_scale(frame_num, GST_SECOND, 30);
-	GST_BUFFER_DURATION(buffer) = gst_util_uint64_scale(1, GST_SECOND, 30);
-
-	gst_app_src_push_buffer(GST_APP_SRC(appsrc), buffer);
-
-	frame_num++;
-}
-
-void generator_thread()
-{
-	if(media_source != SOURCE_APP) return;
-
-	std::vector<uint8_t> framebuffer(WIDTH * HEIGHT * 4);
-
-	for (uint32_t frame = 0; ; ++frame)
-	{
-		//std::cout << "frame " << frame << "\n";
-
-		for (uint32_t y = 0; y < HEIGHT; ++y)
-		{
-			for (uint32_t x = 0; x < WIDTH; ++x)
-			{
-				size_t idx = (y * WIDTH + x) * 4;
-
-				framebuffer[idx + 0] = (x + frame) % 255;
-				framebuffer[idx + 1] = (y + frame) % 255;
-				framebuffer[idx + 2] = frame % 255;
-				framebuffer[idx + 3] = 255;
-			}
-		}
-
-		push_frame(framebuffer.data(), framebuffer.size());
-
-		usleep(33000);
-	}
-
-}
-void streamer_init()
-{
-	pipeline = gst_pipeline_new("pipeline");
-
-	GstElement *src;
-
-	if(media_source == SOURCE_APP) {
-		appsrc = gst_element_factory_make("appsrc", "source");
-		src = appsrc;
-		if (!appsrc) { g_printerr("appsrc could not be created.\n"); return; }
-	} else if(media_source == SOURCE_TEST) {
-		testsrc = gst_element_factory_make("videotestsrc", "source");
-		src = testsrc;
-
-		g_object_set(testsrc, "pattern", 18, NULL);
-		g_object_set(testsrc, "is-live", TRUE, NULL);
-
-		if (!testsrc) { g_printerr("testsrc could not be created.\n"); return; }
-	}
-
-	GstElement *videoconvert = gst_element_factory_make("videoconvert", "convert");
-	GstElement *queue = gst_element_factory_make("queue", "queue");
-	GstElement *vp8enc = gst_element_factory_make("vp8enc", "encoder");
-	GstElement *rtpvp8pay = gst_element_factory_make("rtpvp8pay", "pay");
-	webrtcbin = gst_element_factory_make("webrtcbin", "sendrecv");
-
-	if (!pipeline)  { g_printerr("pipeline could not be created.\n"); return; }
-	if (!webrtcbin) { g_printerr("webrtcbin could not be created.\n"); return; }
-
-	if (!pipeline || !src || !videoconvert || !queue || !vp8enc || !rtpvp8pay || !webrtcbin)
-	{
-		g_printerr("Not all elements could be created.\n");
-		return;
-	}
-
-
-	//g_object_set(v4l2src, "device", "/dev/video0", NULL);
-	g_object_set(vp8enc, "deadline", 1, NULL);
-
-	gst_bin_add_many(GST_BIN(pipeline), src, videoconvert, queue, vp8enc, rtpvp8pay, webrtcbin, NULL);
-
-	if (!gst_element_link_many(src, videoconvert, queue, vp8enc, rtpvp8pay, NULL))
-	{
-		g_printerr("Elements could not be linked.\n");
-		gst_object_unref(pipeline);
-		return;
-	}
-
-	GstPad *rtp_src_pad = gst_element_get_static_pad(rtpvp8pay, "src");
-
-	//GstPad *webrtc_sink_pad = gst_element_get_request_pad(webrtcbin, "sink_%u");
-	GstPad *webrtc_sink_pad = gst_element_request_pad_simple(webrtcbin, "sink_%u");
-
-	gst_pad_link(rtp_src_pad, webrtc_sink_pad);
-	gst_object_unref(rtp_src_pad);
-	gst_object_unref(webrtc_sink_pad);
-
-}
 
 
 void start_server()
@@ -524,22 +410,22 @@ class session : public std::enable_shared_from_this<session>
 				GstStateChangeReturn ret;
 				GError *error = NULL;
 
-				streamer_init();
+				stream.init();
 
-				webrtc_init(webrtcbin);
+				webrtc_init(stream.webrtcbin);
 
 				// connect webrtc to websocket
 
-				g_signal_connect(webrtcbin, "on-negotiation-needed", G_CALLBACK(on_negotiation_needed), &ws_);
-				g_signal_connect(webrtcbin, "on-ice-candidate", G_CALLBACK(on_ice_candidate), &ws_);
+				g_signal_connect(stream.webrtcbin, "on-negotiation-needed", G_CALLBACK(on_negotiation_needed), &ws_);
+				g_signal_connect(stream.webrtcbin, "on-ice-candidate", G_CALLBACK(on_ice_candidate), &ws_);
 				//g_signal_connect(webrtcbin, "on-ice-candidate-error", G_CALLBACK(on_ice_candidate_error), &ws_);
 
-				ret = gst_element_set_state(pipeline, GST_STATE_PLAYING);
+				ret = gst_element_set_state(stream.pipeline, GST_STATE_PLAYING);
 
 				if (ret == GST_STATE_CHANGE_FAILURE)
 				{
 					g_printerr("Unable to set the pipeline to the playing state.\n");
-					gst_object_unref(pipeline);
+					gst_object_unref(stream.pipeline);
 					return;
 				}
 
@@ -548,13 +434,13 @@ class session : public std::enable_shared_from_this<session>
 				GstState state0;
 				GstState state1;
 
-				gst_element_get_state(pipeline, &state0, &state1, GST_CLOCK_TIME_NONE);
+				gst_element_get_state(stream.pipeline, &state0, &state1, GST_CLOCK_TIME_NONE);
 
 				std::cout << "Pipeline state: " 
 					<< pipeline_state_string(state0) << " " 
 					<< pipeline_state_string(state1) << "\n";
 
-				std::thread server_thread(generator_thread);
+				std::thread server_thread(&Stream::generator_thread, &stream);
 
 				// wait for mnessages
 
@@ -590,7 +476,7 @@ class session : public std::enable_shared_from_this<session>
 
 						std::cout << pre << "emit set remote desc" << std::endl;
 
-						g_signal_emit_by_name(webrtcbin, "set-remote-description", offer, promise);
+						g_signal_emit_by_name(stream.webrtcbin, "set-remote-description", offer, promise);
 
 						gst_webrtc_session_description_free(offer);
 					}
@@ -605,7 +491,7 @@ class session : public std::enable_shared_from_this<session>
 						std::cout << "recv ICE cand: emit add ICE cand" << std::endl;
 
 						g_signal_emit_by_name(
-								webrtcbin, 
+								stream.webrtcbin, 
 								"add-ice-candidate", sdpMLineIndex, candidate.c_str());
 					}
 					else if (type == "answer")
@@ -627,7 +513,8 @@ class session : public std::enable_shared_from_this<session>
 						GstPromise *promise = gst_promise_new_with_change_func(
 								on_set_remote_description_to_answer, &ws_, NULL);
 
-						g_signal_emit_by_name(webrtcbin, "set-remote-description", answer, 
+						g_signal_emit_by_name(
+								stream.webrtcbin, "set-remote-description", answer, 
 								promise
 								);
 
@@ -774,17 +661,10 @@ void setup_ssl()
 int main(int argc, char *argv[])
 {
 	gst_init(&argc, &argv);
-	loop = g_main_loop_new(NULL, FALSE);
 
-	if(false) 
-	{
-		std::cout << "test\n";
-		streamer_init();
-		return 0;
-	}
+	stream.loop = g_main_loop_new(NULL, FALSE);
 
 	std::cout << "Starting WebRTC server" << std::endl;
-
 
 	net::io_context ioc;
 
@@ -810,20 +690,17 @@ int main(int argc, char *argv[])
 
 	ioc.run();
 
-
-
-
-
 	std::cout << "g_main_loop_run\n";
-	g_main_loop_run(loop);
+	
+	g_main_loop_run(stream.loop);
 
 	std::cout << "join\n";
 
 	//server_thread.join();
 
-	gst_element_set_state(pipeline, GST_STATE_NULL);
-	gst_object_unref(pipeline);
-	g_main_loop_unref(loop);
+	gst_element_set_state(stream.pipeline, GST_STATE_NULL);
+	gst_object_unref(stream.pipeline);
+	g_main_loop_unref(stream.loop);
 
 	std::cout << "WebRTC server stopped" << std::endl;
 
