@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>WebRTC Stream</title>
+</head>
+<body>
+<video id="video" autoplay playsinline muted></video>
+<button id="connect">connect</button>
+<button id="stats">stats</button>
+<script>
+
+const video = document.getElementById('video');
+
+async function create_and_send_offer(signaling, pc)
+{
+	const offer = await pc.createOffer();
+
+	console.log('Created offer:', offer);
+
+	console.log('Set local description with offer');
+
+	await pc.setLocalDescription(offer);
+
+	console.log('Send offer');
+
+	signaling.send(JSON.stringify({type: 'offer', sdp: pc.localDescription.sdp}));
+}
+async function get_stats(pc)
+{
+	console.log(pc.connectionState);
+	console.log(pc.iceConnectionState);
+
+	const stats = await pc.getStats();
+
+	console.log(stats);
+	
+	for (const stat of stats.values())
+	{
+		console.log(stat);
+	}
+}
+function connect()
+{
+console.log("connect");
+
+//const signaling = new WebSocket(`wss://${addr}:8000/ws`);
+//const signaling = new WebSocket(`wss://${addr}:${port}`);
+const signaling = new WebSocket(`wss://www.spacenav2.link/ws`);
+
+signaling.onerror = (error) => {
+	// Note: The 'error' object typically does not contain specific details.
+	console.error('WebSocket Error observed:', error);
+};
+
+signaling.onclose = (event) => {
+    // These codes and reasons provide the best programmatic info.
+    console.log(`Closed: Code=${event.code}, Reason=${event.reason}`);
+    console.log(`Cleanly closed: ${event.wasClean}`);
+    console.log(event);
+};
+
+let pc = new RTCPeerConnection({
+	iceServers: [{urls: 'stun:stun.l.google.com:19302'}]
+});
+
+
+signaling.onmessage = async (event) => {
+	const data = JSON.parse(event.data);
+	console.log('Received signaling message:', data);
+
+	if (data.type === 'answer') {
+		console.log('Setting remote description with answer');
+		await pc.setRemoteDescription(new RTCSessionDescription(data));
+	} else if (data.type === 'candidate') {
+		console.log('Adding ICE candidate:', data.ice);
+		await pc.addIceCandidate(new RTCIceCandidate(data.ice));
+	}
+	else if (data.type === 'offer')
+	{
+		await pc.setRemoteDescription(new RTCSessionDescription(data));
+		
+		const answer = await pc.createAnswer();
+		
+		await pc.setLocalDescription(answer);
+		
+		signaling.send(JSON.stringify({type: 'answer', sdp: pc.localDescription.sdp}));
+	}
+	else if (data.type === 'negotiate')
+	{
+		await create_and_send_offer(signaling, pc);
+	}
+};
+
+pc.onicecandidate = (event) => {
+	if (event.candidate) {
+		console.log('Sending ICE candidate:', event.candidate);
+		signaling.send(JSON.stringify({
+			type: 'candidate',
+			ice: event.candidate
+		}));
+	}
+};
+
+pc.onicecandidateerror = (event) => {
+	console.log('ICE candidate error:', event);
+};
+
+pc.ontrack = (event) => {
+	console.log('Received track:', event);
+
+	if (event.track.kind === 'video') {
+		console.log('Attaching video track to video element');
+
+
+		if(false) {
+		console.log("video set oncanplay callback");
+		video.oncanplay = () => {
+			console.log("can play");
+			video.play().catch(error => {
+				console.error('Error playing video:', error);
+			}).then(() => {
+				console.log("play successful");
+			});
+		};
+		}
+
+		console.log("video set src");
+		video.srcObject = event.streams[0];
+
+		//console.log("video load");
+		//video.load();
+
+		console.log("video play");
+
+		video.play().catch(error => {
+			console.error('Error playing video:', error);
+		}).then(() => {
+			console.log("play successful");
+		});
+	}
+};
+
+pc.oniceconnectionstatechange = () => {
+	console.log('ICE connection state:', pc.iceConnectionState);
+};
+
+pc.onicegatheringstatechange = () => {
+	console.log('ICE gathering state:', pc.iceGatheringState);
+};
+pc.onsignalingstatechange = () => {
+	console.log('Signaling state:', pc.signalingState);
+};
+pc.onnegotiationneeded = async () => {
+	console.log("on negotiation needed");
+
+	await create_and_send_offer(signaling, pc);
+};
+signaling.onopen = async (event) => {
+	console.log("WS connected");
+
+	pc.addTransceiver('video', {direction: 'recvonly'});
+	
+	//await create_and_send_offser();
+}
+document.getElementById("stats").addEventListener("click", function() {
+	get_stats(pc);
+});
+
+}
+
+document.getElementById("connect").addEventListener("click", function() {
+	connect();
+});
+
+//start();
+
+</script>
+</body>
+</html>
+

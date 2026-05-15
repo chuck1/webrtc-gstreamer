@@ -26,6 +26,9 @@ using namespace boost::json;
 #define SOURCE_APP 1
 #define SOURCE_TEST 2
 
+//#define STATE_BEGIN 1
+//#define STATE_
+
 const int media_source = SOURCE_TEST;
 
 constexpr uint32_t WIDTH = 640;
@@ -153,8 +156,19 @@ void on_offer_created(GstPromise *promise, gpointer user_data)
 }
 void on_negotiation_needed(GstElement *webrtc, gpointer user_data)
 {
-	std::cout << "Negotiation needed" << std::endl;
+	websocket::stream<tcp::socket>* ws = static_cast<websocket::stream<tcp::socket>*>(user_data);
+	
+	std::cout << "on_negotiation_needed" << std::endl;
 
+	return;
+
+	object o;
+	o["type"] = "negotiate";
+	std::string text = serialize(o);
+	ws->write(net::buffer(text));
+	
+	return;
+	
 	check_signaling_state();
 
 	GstPromise *promise = gst_promise_new_with_change_func(
@@ -335,7 +349,6 @@ void webrtc_init(GstElement *webrtcbin)
 
 	g_object_set(webrtcbin, "stun-server", "stun://stun.l.google.com:19302", NULL);
 	g_object_set(webrtcbin, "bundle-policy", GST_WEBRTC_BUNDLE_POLICY_MAX_BUNDLE, NULL);
-
 
 	// 1. Get the ICE agent from webrtcbin
 	g_object_get(webrtcbin, "ice-agent", &ice_agent, NULL);
