@@ -39,6 +39,9 @@ GstElement *pipeline, *webrtcbin;
 GstElement * appsrc;
 GstElement * testsrc;
 
+std::string offer_text;
+std::string answer_text;
+
 ssl::context ctx(ssl::context::tlsv12);
 
 //websocket::stream<ssl::stream<tcp::socket>>
@@ -82,7 +85,7 @@ void check_signaling_state()
 }
 void send_ice_candidate_message(websocket::stream<tcp::socket>& ws, guint mlineindex, gchar *candidate)
 {
-	std::cout << "Sending ICE candidate: mlineindex=" << mlineindex << ", candidate=" << candidate << std::endl;
+	//std::cout << "Sending ICE candidate: mlineindex=" << mlineindex << ", candidate=" << candidate << std::endl;
 
 	object ice_json;
 	ice_json["candidate"] = candidate;
@@ -95,11 +98,12 @@ void send_ice_candidate_message(websocket::stream<tcp::socket>& ws, guint mlinei
 	std::string text = serialize(msg_json);
 	ws.write(net::buffer(text));
 
-	std::cout << "ICE candidate sent" << std::endl;
+	//std::cout << "ICE candidate sent" << std::endl;
 }
 void on_answer_created(GstPromise *promise, gpointer user_data)
 {
-	std::cout << "Answer created" << std::endl;
+	auto pre = "CB on answer created: ";
+	std::cout << pre << std::endl;
 
 	websocket::stream<tcp::socket>* ws = static_cast<websocket::stream<tcp::socket>*>(user_data);
 
@@ -110,18 +114,29 @@ void on_answer_created(GstPromise *promise, gpointer user_data)
 	gst_structure_get(reply, "answer", GST_TYPE_WEBRTC_SESSION_DESCRIPTION, &answer, NULL);
 
 	GstPromise *local_promise = gst_promise_new();
+	
+	std::cout << pre << "emit set local desc" << std::endl;
 
 	g_signal_emit_by_name(webrtcbin, "set-local-description", answer, local_promise);
+	answer_text = gst_sdp_message_as_text(answer->sdp);
 
 	object sdp_json;
 	sdp_json["type"] = "answer";
-	sdp_json["sdp"] = gst_sdp_message_as_text(answer->sdp);
+	sdp_json["sdp"] = answer_text;
 	std::string text = serialize(sdp_json);
+
+	std::cout << pre << "send answer" << std::endl;
+
 	ws->write(net::buffer(text));
 
-	std::cout << "Local description set and answer sent: " << text << std::endl;
-
 	gst_webrtc_session_description_free(answer);
+
+	// print local and remote desc
+	
+	std::cout << "\nlocal desc (answer):\n\n";
+	std::cout << answer_text << "\n";
+	std::cout << "\nremote desc:\n\n";
+	std::cout << offer_text << "\n\n";
 }
 void on_local_desc_set(GstPromise *promise, gpointer user_data)
 {
@@ -158,7 +173,7 @@ void on_negotiation_needed(GstElement *webrtc, gpointer user_data)
 {
 	websocket::stream<tcp::socket>* ws = static_cast<websocket::stream<tcp::socket>*>(user_data);
 	
-	std::cout << "on_negotiation_needed" << std::endl;
+	std::cout << "CB on neg needed" << std::endl;
 
 	return;
 
@@ -178,7 +193,7 @@ void on_negotiation_needed(GstElement *webrtc, gpointer user_data)
 }
 void on_set_remote_description(GstPromise *promise, gpointer user_data)
 {
-	std::cout << "Remote description set, creating answer" << std::endl;
+	std::cout << "CB on remote desc: create answer" << std::endl;
 
 	websocket::stream<tcp::socket>* ws = static_cast<websocket::stream<tcp::socket>*>(user_data);
 
@@ -344,7 +359,7 @@ void webrtc_init(GstElement *webrtcbin)
 	GObject *ice_agent = NULL;
 	gboolean ret = FALSE;
 
-	const gchar* ip_address = "35.84.185.164";
+	const gchar* ip_address = "44.248.192.186";
 
 
 	g_object_set(webrtcbin, "stun-server", "stun://stun.l.google.com:19302", NULL);
@@ -354,19 +369,19 @@ void webrtc_init(GstElement *webrtcbin)
 	g_object_get(webrtcbin, "ice-agent", &ice_agent, NULL);
 
 	if (ice_agent) {
-		// 2. Emit the 'add-local-ip-address' signal on the agent
-		// This adds the IP to the gathering list and stops auto-gathering.
-		g_signal_emit_by_name(ice_agent, "add-local-ip-address", ip_address, &ret);
+		if(false) {
+			// 2. Emit the 'add-local-ip-address' signal on the agent
+			// This adds the IP to the gathering list and stops auto-gathering.
+			g_signal_emit_by_name(ice_agent, "add-local-ip-address", ip_address, &ret);
 
-		if (ret) {
-			g_print("Successfully added local IP: %s\n", ip_address);
-		} else {
-			g_printerr("Failed to add local IP: %s\n", ip_address);
+			if (ret) {
+				g_print("Successfully added local IP: %s\n", ip_address);
+			} else {
+				g_printerr("Failed to add local IP: %s\n", ip_address);
+			}
 		}
 
-
-
-
+		if(false) {
 		// Set your desired port range
 		g_object_set(ice_agent, "min-rtp-port", 10000, NULL);
 		g_object_set(ice_agent, "max-rtp-port", 10010, NULL);
@@ -374,7 +389,7 @@ void webrtc_init(GstElement *webrtcbin)
 		// use UDP
 		g_object_set(ice_agent, "ice-udp", TRUE, NULL);
 		g_object_set(ice_agent, "ice-tcp", FALSE, NULL);
-
+		}
 		g_object_unref(ice_agent);
 	} else {
 		std::cout << "failed to get ice agent\n";
@@ -555,16 +570,17 @@ class session : public std::enable_shared_from_this<session>
 
 					if (type == "offer")
 					{
-						std::cout << "Received offer: " << std::endl;
+						std::string pre = "recv offer: ";
+						std::cout << pre << std::endl;
 						//std::cout << text << std::endl;
 
 						check_signaling_state();
 
-						std::string sdp = obj["sdp"].as_string().c_str();
+						offer_text = obj["sdp"].as_string().c_str();
 
 						GstSDPMessage *sdp_message;
 
-						gst_sdp_message_new_from_text(sdp.c_str(), &sdp_message);
+						gst_sdp_message_new_from_text(offer_text.c_str(), &sdp_message);
 
 						GstWebRTCSessionDescription *offer = gst_webrtc_session_description_new(
 								GST_WEBRTC_SDP_TYPE_OFFER, sdp_message);
@@ -572,26 +588,29 @@ class session : public std::enable_shared_from_this<session>
 						GstPromise *promise = gst_promise_new_with_change_func(
 								on_set_remote_description, &ws_, NULL);
 
+						std::cout << pre << "emit set remote desc" << std::endl;
+
 						g_signal_emit_by_name(webrtcbin, "set-remote-description", offer, promise);
 
 						gst_webrtc_session_description_free(offer);
-
-						std::cout << "Setting remote description" << std::endl;
 					}
 					else if (type == "candidate")
 					{
-						std::cout << "Received ICE candidate: " << text << std::endl;
+						std::cout << "recv ICE cand" << std::endl;
 
 						object ice = obj["ice"].as_object();
 						std::string candidate = ice["candidate"].as_string().c_str();
 						guint sdpMLineIndex = ice["sdpMLineIndex"].as_int64();
-						g_signal_emit_by_name(webrtcbin, "add-ice-candidate", sdpMLineIndex, candidate.c_str());
 
-						std::cout << "Added ICE candidate" << std::endl;
+						std::cout << "recv ICE cand: emit add ICE cand" << std::endl;
+
+						g_signal_emit_by_name(
+								webrtcbin, 
+								"add-ice-candidate", sdpMLineIndex, candidate.c_str());
 					}
 					else if (type == "answer")
 					{
-						std::cout << "Received answer: " << std::endl;
+						std::cout << "recv answer" << std::endl;
 						//std::cout << text << std::endl;
 
 						check_signaling_state();
@@ -613,12 +632,10 @@ class session : public std::enable_shared_from_this<session>
 								);
 
 						gst_webrtc_session_description_free(answer);
-
-						std::cout << "Setting remote description with ANSWER" << std::endl;
 					}
 					else
 					{
-						std::cout << "Received " << type << std::endl;
+						std::cout << "received " << type << std::endl;
 						throw std::runtime_error("unhandled message type");
 					}
 				}

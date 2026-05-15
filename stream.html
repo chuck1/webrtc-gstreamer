@@ -11,17 +11,17 @@
 
 const video = document.getElementById('video');
 
-async function create_and_send_offer(signaling, pc)
+async function create_and_send_offer(pre, signaling, pc)
 {
 	const offer = await pc.createOffer();
 
-	console.log('Created offer:', offer);
+	console.log(pre, 'created offer');
 
-	console.log('Set local description with offer');
+	console.log(pre, 'set local description with offer');
 
 	await pc.setLocalDescription(offer);
 
-	console.log('Send offer');
+	console.log(pre, 'send offer');
 
 	signaling.send(JSON.stringify({type: 'offer', sdp: pc.localDescription.sdp}));
 }
@@ -66,17 +66,22 @@ let pc = new RTCPeerConnection({
 
 signaling.onmessage = async (event) => {
 	const data = JSON.parse(event.data);
-	console.log('Received signaling message:', data);
 
-	if (data.type === 'answer') {
-		console.log('Setting remote description with answer');
+	if (data.type === 'answer') 
+	{
+		const pre = "recv answer:                      ";
+		console.log(pre, 'set remote desc');
 		await pc.setRemoteDescription(new RTCSessionDescription(data));
-	} else if (data.type === 'candidate') {
-		console.log('Adding ICE candidate:', data.ice);
+	}
+	else if (data.type === 'candidate')
+	{
+		console.log('recv ICE cand');//, data.ice);
 		await pc.addIceCandidate(new RTCIceCandidate(data.ice));
 	}
 	else if (data.type === 'offer')
 	{
+		console.log("recv offer");
+
 		await pc.setRemoteDescription(new RTCSessionDescription(data));
 		
 		const answer = await pc.createAnswer();
@@ -87,13 +92,14 @@ signaling.onmessage = async (event) => {
 	}
 	else if (data.type === 'negotiate')
 	{
-		await create_and_send_offer(signaling, pc);
+		console.log("recv negotiate");
+		//await create_and_send_offer(signaling, pc);
 	}
 };
 
 pc.onicecandidate = (event) => {
 	if (event.candidate) {
-		console.log('Sending ICE candidate:', event.candidate);
+		console.log('CB on ICE cand');//, event.candidate);
 		signaling.send(JSON.stringify({
 			type: 'candidate',
 			ice: event.candidate
@@ -102,15 +108,16 @@ pc.onicecandidate = (event) => {
 };
 
 pc.onicecandidateerror = (event) => {
-	console.log('ICE candidate error:', event);
+	console.log('CB ICE cand error:');//, event);
 };
 
 pc.ontrack = (event) => {
-	console.log('Received track:', event);
+	console.log('CB on track');
+	console.log(event);
 
-	if (event.track.kind === 'video') {
+	if (event.track.kind === 'video')
+	{
 		console.log('Attaching video track to video element');
-
 
 		if(false) {
 		console.log("video set oncanplay callback");
@@ -141,24 +148,28 @@ pc.ontrack = (event) => {
 };
 
 pc.oniceconnectionstatechange = () => {
-	console.log('ICE connection state:', pc.iceConnectionState);
+	console.log('CB on ICE connection state change:', pc.iceConnectionState);
 };
 
 pc.onicegatheringstatechange = () => {
-	console.log('ICE gathering state:', pc.iceGatheringState);
+	console.log('CB on ICE gathering state change: ', pc.iceGatheringState);
 };
 pc.onsignalingstatechange = () => {
-	console.log('Signaling state:', pc.signalingState);
+	const pre = 'CB on signaling state change:     '
+	console.log(pre, pc.signalingState);
 };
 pc.onnegotiationneeded = async () => {
-	console.log("on negotiation needed");
-
-	await create_and_send_offer(signaling, pc);
+	const pre = "CB on neg needed:                 ";
+	console.log(pre);
+	await create_and_send_offer(pre, signaling, pc);
 };
 signaling.onopen = async (event) => {
-	console.log("WS connected");
+	const pre = "WS on open:                       ";
+	console.log(pre);
 
-	pc.addTransceiver('video', {direction: 'recvonly'});
+	pc.addTransceiver("video", {direction: "recvonly"});
+	
+	console.log(pre, "transceiver added");
 	
 	//await create_and_send_offser();
 }
