@@ -23,21 +23,60 @@ using namespace boost::json;
 //#define SERVER_PORT 8000
 #define SERVER_PORT 3000
 
+#define SOURCE_APP 1
+#define SOURCE_TEST 2
+
+const int media_source = SOURCE_TEST;
+
 constexpr uint32_t WIDTH = 640;
 constexpr uint32_t HEIGHT = 480;
 
 GMainLoop *loop;
 GstElement *pipeline, *webrtcbin;
+GstElement * appsrc;
+GstElement * testsrc;
 
 ssl::context ctx(ssl::context::tlsv12);
 
 //websocket::stream<ssl::stream<tcp::socket>>
 
+std::string pipeline_state_string(GstState state)
+{
+	switch(state)
+	{
+		case GST_STATE_VOID_PENDING: return "void pending";
+		case GST_STATE_NULL: return "null";
+		case GST_STATE_READY: return "ready";
+		case GST_STATE_PAUSED: return "paused";
+		case GST_STATE_PLAYING: return "playing";
+	}
+	return "ERROR";
+}
 void fail(beast::error_code ec, char const* what)
 {
-    std::cerr << what << ": " << ec.message() << "\n";
+	std::cerr << what << ": " << ec.message() << "\n";
 }
+void check_signaling_state()
+{
 
+	GstWebRTCSignalingState state;
+
+	g_object_get(G_OBJECT(webrtcbin), "signaling-state", &state, NULL);
+
+	std::string s;
+
+	switch(state) {
+		case GST_WEBRTC_SIGNALING_STATE_STABLE: s = "stable"; break;
+		case GST_WEBRTC_SIGNALING_STATE_CLOSED: s = "closed"; break;
+		case GST_WEBRTC_SIGNALING_STATE_HAVE_LOCAL_OFFER: s = "have-local-offer"; break;
+		case GST_WEBRTC_SIGNALING_STATE_HAVE_REMOTE_OFFER: s = "have-remote-offer"; break;
+		case GST_WEBRTC_SIGNALING_STATE_HAVE_LOCAL_PRANSWER: s = "have-local-pranswer" ;break;
+		case GST_WEBRTC_SIGNALING_STATE_HAVE_REMOTE_PRANSWER: s = "have-remote-pranswer"; break;
+	}
+
+	std::cout << "signalling state: " << s << "\n";
+
+}
 void send_ice_candidate_message(websocket::stream<tcp::socket>& ws, guint mlineindex, gchar *candidate)
 {
 	std::cout << "Sending ICE candidate: mlineindex=" << mlineindex << ", candidate=" << candidate << std::endl;
@@ -81,11 +120,48 @@ void on_answer_created(GstPromise *promise, gpointer user_data)
 
 	gst_webrtc_session_description_free(answer);
 }
+void on_local_desc_set(GstPromise *promise, gpointer user_data)
+{
+	std::cout << "local desc set\n";
+
+	check_signaling_state();
+}
+void on_offer_created(GstPromise *promise, gpointer user_data)
+{
+	std::cout << "on offer created\n";
+
+	websocket::stream<tcp::socket>* ws = static_cast<websocket::stream<tcp::socket>*>(user_data);
+
+	// 1. Get the SDP offer from the promise
+	GstWebRTCSessionDescription *offer = NULL;
+
+	const GstStructure *reply = gst_promise_get_reply(promise);
+
+	gst_structure_get(reply, "offer", GST_TYPE_WEBRTC_SESSION_DESCRIPTION, &offer, NULL);
+
+	// 2. Set local description
+	GstPromise *next_promise = gst_promise_new_with_change_func(on_local_desc_set, ws, NULL);
+
+	g_signal_emit_by_name(webrtcbin, "set-local-description", offer, next_promise);
+
+	// 3. Send the offer to the peer via websocket
+	object sdp_json;
+	sdp_json["type"] = "offer";
+	sdp_json["sdp"] = gst_sdp_message_as_text(offer->sdp);
+	std::string text = serialize(sdp_json);
+	ws->write(net::buffer(text));
+}
 void on_negotiation_needed(GstElement *webrtc, gpointer user_data)
 {
 	std::cout << "Negotiation needed" << std::endl;
-}
 
+	check_signaling_state();
+
+	GstPromise *promise = gst_promise_new_with_change_func(
+			on_offer_created, user_data, NULL);
+
+	g_signal_emit_by_name(webrtc, "create-offer", NULL, promise);
+}
 void on_set_remote_description(GstPromise *promise, gpointer user_data)
 {
 	std::cout << "Remote description set, creating answer" << std::endl;
@@ -96,7 +172,12 @@ void on_set_remote_description(GstPromise *promise, gpointer user_data)
 
 	g_signal_emit_by_name(webrtcbin, "create-answer", NULL, answer_promise);
 }
+void on_set_remote_description_to_answer(GstPromise *promise, gpointer user_data)
+{
+	std::cout << "Remote description set to ANSWER" << std::endl;
 
+	check_signaling_state();
+}
 void on_ice_candidate(GstElement *webrtc, guint mlineindex, gchar *candidate, gpointer user_data)
 {
 	std::cout << "ICE candidate generated: mlineindex=" << mlineindex << ", candidate=" << candidate << std::endl;
@@ -105,11 +186,7 @@ void on_ice_candidate(GstElement *webrtc, guint mlineindex, gchar *candidate, gp
 
 	send_ice_candidate_message(*ws, mlineindex, candidate);
 }
-void on_ice_candidate_error(GstElement *webrtc)
-{
-}
 
-GstElement * appsrc;
 
 int frame_num = 1;
 
@@ -134,6 +211,7 @@ void push_frame(uint8_t* data, size_t size)
 
 void generator_thread()
 {
+	if(media_source != SOURCE_APP) return;
 
 	std::vector<uint8_t> framebuffer(WIDTH * HEIGHT * 4);
 
@@ -164,7 +242,22 @@ void streamer_init()
 {
 	pipeline = gst_pipeline_new("pipeline");
 
-	appsrc = gst_element_factory_make("appsrc", "source");
+	GstElement *src;
+
+	if(media_source == SOURCE_APP) {
+		appsrc = gst_element_factory_make("appsrc", "source");
+		src = appsrc;
+		if (!appsrc) { g_printerr("appsrc could not be created.\n"); return; }
+	} else if(media_source == SOURCE_TEST) {
+		testsrc = gst_element_factory_make("videotestsrc", "source");
+		src = testsrc;
+
+		g_object_set(testsrc, "pattern", 18, NULL);
+		g_object_set(testsrc, "is-live", TRUE, NULL);
+
+		if (!testsrc) { g_printerr("testsrc could not be created.\n"); return; }
+	}
+
 	GstElement *videoconvert = gst_element_factory_make("videoconvert", "convert");
 	GstElement *queue = gst_element_factory_make("queue", "queue");
 	GstElement *vp8enc = gst_element_factory_make("vp8enc", "encoder");
@@ -172,10 +265,9 @@ void streamer_init()
 	webrtcbin = gst_element_factory_make("webrtcbin", "sendrecv");
 
 	if (!pipeline)  { g_printerr("pipeline could not be created.\n"); return; }
-	if (!appsrc)    { g_printerr("appsrc could not be created.\n"); return; }
 	if (!webrtcbin) { g_printerr("webrtcbin could not be created.\n"); return; }
 
-	if (!pipeline || !appsrc || !videoconvert || !queue || !vp8enc || !rtpvp8pay || !webrtcbin)
+	if (!pipeline || !src || !videoconvert || !queue || !vp8enc || !rtpvp8pay || !webrtcbin)
 	{
 		g_printerr("Not all elements could be created.\n");
 		return;
@@ -185,9 +277,9 @@ void streamer_init()
 	//g_object_set(v4l2src, "device", "/dev/video0", NULL);
 	g_object_set(vp8enc, "deadline", 1, NULL);
 
-	gst_bin_add_many(GST_BIN(pipeline), appsrc, videoconvert, queue, vp8enc, rtpvp8pay, webrtcbin, NULL);
+	gst_bin_add_many(GST_BIN(pipeline), src, videoconvert, queue, vp8enc, rtpvp8pay, webrtcbin, NULL);
 
-	if (!gst_element_link_many(appsrc, videoconvert, queue, vp8enc, rtpvp8pay, NULL))
+	if (!gst_element_link_many(src, videoconvert, queue, vp8enc, rtpvp8pay, NULL))
 	{
 		g_printerr("Elements could not be linked.\n");
 		gst_object_unref(pipeline);
@@ -242,8 +334,9 @@ void webrtc_init(GstElement *webrtcbin)
 
 
 	g_object_set(webrtcbin, "stun-server", "stun://stun.l.google.com:19302", NULL);
+	g_object_set(webrtcbin, "bundle-policy", GST_WEBRTC_BUNDLE_POLICY_MAX_BUNDLE, NULL);
 
-	
+
 	// 1. Get the ICE agent from webrtcbin
 	g_object_get(webrtcbin, "ice-agent", &ice_agent, NULL);
 
@@ -285,7 +378,6 @@ void webrtc_init(GstElement *webrtcbin)
 	   */
 
 }
-
 class session : public std::enable_shared_from_this<session>
 {
 	private:
@@ -425,6 +517,15 @@ class session : public std::enable_shared_from_this<session>
 
 				std::cout << "GStreamer pipeline set to playing" << std::endl;
 
+				GstState state0;
+				GstState state1;
+
+				gst_element_get_state(pipeline, &state0, &state1, GST_CLOCK_TIME_NONE);
+
+				std::cout << "Pipeline state: " 
+					<< pipeline_state_string(state0) << " " 
+					<< pipeline_state_string(state1) << "\n";
+
 				std::thread server_thread(generator_thread);
 
 				// wait for mnessages
@@ -441,7 +542,10 @@ class session : public std::enable_shared_from_this<session>
 
 					if (type == "offer")
 					{
-						std::cout << "Received offer: " << text << std::endl;
+						std::cout << "Received offer: " << std::endl;
+						//std::cout << text << std::endl;
+
+						check_signaling_state();
 
 						std::string sdp = obj["sdp"].as_string().c_str();
 
@@ -472,267 +576,37 @@ class session : public std::enable_shared_from_this<session>
 
 						std::cout << "Added ICE candidate" << std::endl;
 					}
-					else
+					else if (type == "answer")
 					{
-						std::cout << "Received " << type << std::endl;
-					}
-				}
-			}
-			catch (beast::system_error const& se)
-			{
-				if (se.code() != websocket::error::closed)
-				{
-					std::cerr << "Error: " << se.code().message() << std::endl;
-				}
-			}
-			catch (std::exception const& e)
-			{
-				std::cerr << "Exception: " << e.what() << std::endl;
-			}
-		}
-};
-class sessionSSL : public std::enable_shared_from_this<sessionSSL>
-{
-	private:
-		websocket::stream<ssl::stream<tcp::socket>> ws_;
-		//websocket::stream<tcp::socket> ws_;
-		//websocket::stream<ssl::stream<beast::tcp_stream>> ws_;
-		//websocket::stream<beast::ssl_stream<tcp::socket>> ws_;
+						std::cout << "Received answer: " << std::endl;
+						//std::cout << text << std::endl;
 
-		beast::flat_buffer buffer_;
-
-	public:
-		~sessionSSL()
-		{
-			std::cout << "session destructor\n";
-		}
-		// Take ownership of the socket
-		sessionSSL(tcp::socket&& socket, ssl::context& ctx)
-			: ws_(std::move(socket), ctx)
-		{
-		}
-		// Get on the correct executor
-		void run()
-		{
-			std::cout << "session run\n";
-			// We need to be executing within a strand to perform async operations
-			// on the I/O objects in this session. Although not strictly necessary
-			// for single-threaded contexts, this example code is written to be
-			// thread-safe by default.
-			net::dispatch(
-					ws_.get_executor(),
-					beast::bind_front_handler(
-						&sessionSSL::on_run,
-						shared_from_this()));
-		}
-
-		// Start the asynchronous operation
-		void on_run()
-		{
-			std::cout << "session on_run\n";
-			// Set the timeout.
-			//beast::get_lowest_layer(ws_).expires_after(std::chrono::seconds(30));
-
-			std::string host("www.spacenav2.link");
-
-			if(false) {
-				std::cout << "SSL_set_tlsext_host_name\n";
-
-				if(!SSL_set_tlsext_host_name(
-							ws_.next_layer().native_handle(),
-							host.c_str())) {
-					beast::error_code ec{static_cast<int>(::ERR_get_error()), net::error::get_ssl_category()};
-					throw beast::system_error{ec};
-				}
-
-				std::cout << "SSL_set1_host\n";
-
-				if(!SSL_set1_host(ws_.next_layer().native_handle(), host.c_str())) {
-					boost::beast::error_code ec{
-						static_cast<int>(::ERR_get_error()), 
-							boost::asio::error::get_ssl_category()
-					};
-					throw boost::beast::system_error{ec};
-				}
-			}
-			// Perform the SSL handshake
-			ws_.next_layer().async_handshake(
-					ssl::stream_base::server,
-					beast::bind_front_handler(
-						&sessionSSL::on_handshake,
-						shared_from_this()));
-		}
-
-		void
-			on_handshake(beast::error_code ec)
-			{
-				if(ec) {
-					//if(ec == ssl::error::stream_truncated) {
-					//	std::cout << "stream truncated ok?\n";
-					//} else 
-					{
-						return fail(ec, "on_handshake error");
-					}
-				}
-
-				// Turn off the timeout on the tcp_stream, because
-				// the websocket stream has its own timeout system.
-				//beast::get_lowest_layer(ws_).expires_never();
-
-
-				// Set suggested timeout settings for the websocket
-				std::cout << "ws set option\n";
-				ws_.set_option(
-						websocket::stream_base::timeout::suggested(
-							beast::role_type::server));
-
-				// Set a decorator to change the Server of the handshake
-				std::cout << "ws set option\n";
-				ws_.set_option(websocket::stream_base::decorator(
-							[](websocket::response_type& res)
-							{
-							res.set(http::field::server,
-									std::string(BOOST_BEAST_VERSION_STRING) +
-									" websocket-server-async-ssl");
-							}));
-
-				// Accept the websocket handshake
-				std::cout << "ws async accept\n";
-				ws_.async_accept(
-						beast::bind_front_handler(
-							&sessionSSL::on_accept,
-							shared_from_this()));
-			}
-
-		void
-			on_accept(beast::error_code ec)
-			{
-				if(ec)
-					return fail(ec, "accept");
-
-				// Read a message
-				//do_read();
-				do_streaming();
-			}
-
-		void
-			do_read()
-			{
-				// Read a message into our buffer
-				ws_.async_read(
-						buffer_,
-						beast::bind_front_handler(
-							&sessionSSL::on_read,
-							shared_from_this()));
-			}
-
-		void
-			on_read(
-					beast::error_code ec,
-					std::size_t bytes_transferred)
-			{
-				boost::ignore_unused(bytes_transferred);
-
-				// This indicates that the session was closed
-				if(ec == websocket::error::closed)
-					return;
-
-				if(ec)
-					return fail(ec, "read");
-
-				// Echo the message
-				ws_.text(ws_.got_text());
-				ws_.async_write(
-						buffer_.data(),
-						beast::bind_front_handler(
-							&sessionSSL::on_write,
-							shared_from_this()));
-			}
-
-		void
-			on_write(
-					beast::error_code ec,
-					std::size_t bytes_transferred)
-			{
-				boost::ignore_unused(bytes_transferred);
-
-				if(ec)
-					return fail(ec, "write");
-
-				// Clear the buffer
-				buffer_.consume(buffer_.size());
-
-				// Do another read
-				do_read();
-			}
-		void do_streaming()
-		{
-			std::cout << "do streaming\n";
-			try
-			{
-				//websocket::stream<tcp::socket> ws{std::move(socket)};
-				//websocket::stream<tcp::socket> ws(std::move(socket));
-
-				GstStateChangeReturn ret;
-				GError *error = NULL;
-
-				streamer_init();
-
-				// connect webrtc to websocket
-
-				g_signal_connect(webrtcbin, "on-negotiation-needed", G_CALLBACK(on_negotiation_needed), &ws_);
-				g_signal_connect(webrtcbin, "on-ice-candidate", G_CALLBACK(on_ice_candidate), &ws_);
-
-				ret = gst_element_set_state(pipeline, GST_STATE_PLAYING);
-
-				if (ret == GST_STATE_CHANGE_FAILURE)
-				{
-					g_printerr("Unable to set the pipeline to the playing state.\n");
-					gst_object_unref(pipeline);
-					return;
-				}
-
-				std::cout << "GStreamer pipeline set to playing" << std::endl;
-
-				std::thread server_thread(generator_thread);
-
-				// wait for mnessages
-
-				for (;;)
-				{
-					beast::flat_buffer buffer;
-					ws_.read(buffer);
-
-					auto text = beast::buffers_to_string(buffer.data());
-					value jv = parse(text);
-					object obj = jv.as_object();
-					std::string type = obj["type"].as_string().c_str();
-
-					if (type == "offer")
-					{
-						std::cout << "Received offer: " << text << std::endl;
+						check_signaling_state();
 
 						std::string sdp = obj["sdp"].as_string().c_str();
 
 						GstSDPMessage *sdp_message;
+
 						gst_sdp_message_new_from_text(sdp.c_str(), &sdp_message);
-						GstWebRTCSessionDescription *offer = gst_webrtc_session_description_new(GST_WEBRTC_SDP_TYPE_OFFER, sdp_message);
-						GstPromise *promise = gst_promise_new_with_change_func(on_set_remote_description, &ws_, NULL);
-						g_signal_emit_by_name(webrtcbin, "set-remote-description", offer, promise);
-						gst_webrtc_session_description_free(offer);
 
-						std::cout << "Setting remote description" << std::endl;
+						GstWebRTCSessionDescription *answer = gst_webrtc_session_description_new(
+								GST_WEBRTC_SDP_TYPE_OFFER, sdp_message);
+
+						GstPromise *promise = gst_promise_new_with_change_func(
+								on_set_remote_description_to_answer, &ws_, NULL);
+
+						g_signal_emit_by_name(webrtcbin, "set-remote-description", answer, 
+								promise
+								);
+
+						gst_webrtc_session_description_free(answer);
+
+						std::cout << "Setting remote description with ANSWER" << std::endl;
 					}
-					else if (type == "candidate")
+					else
 					{
-						std::cout << "Received ICE candidate: " << text << std::endl;
-
-						object ice = obj["ice"].as_object();
-						std::string candidate = ice["candidate"].as_string().c_str();
-						guint sdpMLineIndex = ice["sdpMLineIndex"].as_int64();
-						g_signal_emit_by_name(webrtcbin, "add-ice-candidate", sdpMLineIndex, candidate.c_str());
-
-						std::cout << "Added ICE candidate" << std::endl;
+						std::cout << "Received " << type << std::endl;
+						throw std::runtime_error("unhandled message type");
 					}
 				}
 			}
