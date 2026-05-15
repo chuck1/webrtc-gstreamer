@@ -31,6 +31,25 @@ void Stream::init()
 		appsrc = gst_element_factory_make("appsrc", "source");
 		src = appsrc;
 		if (!appsrc) { g_printerr("appsrc could not be created.\n"); return; }
+
+		g_object_set(appsrc,
+				"is-live", TRUE,
+				"format", GST_FORMAT_TIME,
+				"do-timestamp", TRUE,
+				NULL);
+
+		GstCaps* caps = gst_caps_new_simple(
+				"video/x-raw",
+				"format", G_TYPE_STRING, "RGBA",
+				"width", G_TYPE_INT, width,
+				"height", G_TYPE_INT, height,
+				"framerate", GST_TYPE_FRACTION, 30, 1,
+				NULL);
+
+		gst_app_src_set_caps(GST_APP_SRC(appsrc), caps);
+		gst_caps_unref(caps);
+
+
 	}
 	else if(media_source == SOURCE_TEST)
 	{
