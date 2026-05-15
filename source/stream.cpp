@@ -89,7 +89,7 @@ void		Stream::generator_thread()
 
 	for (uint32_t frame = 0; ; ++frame)
 	{
-		//std::cout << "frame " << frame << "\n";
+		if(frame % 10 == 0) std::cout << "frame " << frame << "\n";
 
 		for (uint32_t y = 0; y < height; ++y)
 		{

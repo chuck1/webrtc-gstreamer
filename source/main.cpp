@@ -125,11 +125,13 @@ void on_answer_created(GstPromise *promise, gpointer user_data)
 	gst_webrtc_session_description_free(answer);
 
 	// print local and remote desc
-	
+
+	if(false) {	
 	std::cout << "\nlocal desc (answer):\n\n";
 	std::cout << answer_text << "\n";
 	std::cout << "\nremote desc:\n\n";
 	std::cout << offer_text << "\n\n";
+	}
 }
 void on_local_desc_set(GstPromise *promise, gpointer user_data)
 {
@@ -660,6 +662,18 @@ void setup_ssl()
 }
 int main(int argc, char *argv[])
 {
+	if(argc != 2) {
+		std::cout << "usage: webrtc_server source\n";
+		std::cout << "  source must be 'test' or 'app'\n";
+		return 1;
+	}
+	if(strcmp(argv[1], "test")==0) stream.media_source = SOURCE_TEST;
+	else if(strcmp(argv[1], "app")==0) stream.media_source = SOURCE_APP;
+	else {
+		std::cout << "invalid source\n";
+		return 1;
+	}
+
 	gst_init(&argc, &argv);
 
 	stream.loop = g_main_loop_new(NULL, FALSE);
