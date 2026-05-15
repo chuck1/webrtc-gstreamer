@@ -88,6 +88,14 @@ Client
         set local desc (offer)
         send offer
 
+ITS WORKING
+
+last thing that made it work was removing the code where I set the IP and port range on the server, which had caused the server
+to stop generating ICE candidates, which apparently is necessary.
+
+At some point I edited the instance security settings to allow ALL udp and tcp ports, that was probably necessary, or at least theres 
+a key range I need to allow
+
 
 
 
